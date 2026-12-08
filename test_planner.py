@@ -6,7 +6,7 @@ import numpy as np
 import riverside_cut as rc
 
 DUR = 60.0
-N = int(DUR / rc.HOP)
+N = int(DUR * 6 / rc.HOP)    # masks are long enough for the 360 s boundary test
 
 
 def mask(*spans):
@@ -82,6 +82,19 @@ class Planner(unittest.TestCase):
         self.assertAlmostEqual(segs[-1]["out1"], (50 - 2) - 2.5 - 1, places=1)
         rows = rc.cut_rows(segs, 24)
         self.assertEqual([r["kind"] for r in rows], ["start", "removal", "cut", "removal"])
+
+    def test_detect_bounds(self):
+        # short chatter, then host intro (20 s), long answers, closing, then short chatter
+        host = [(1, 3), (6, 8), (30, 52), (100, 115), (290, 312), (316, 317)]
+        guest = [(4, 5.5), (55, 98), (118, 285), (313, 315), (318, 322)]
+        start, end, notes = rc.detect_bounds(mask(*host), mask(*guest), DUR * 6, rc.Params())
+        self.assertAlmostEqual(start, 29.0, places=0)
+        self.assertAlmostEqual(end, 314.0, places=0)
+
+    def test_detect_bounds_nothing_to_trim(self):
+        start, end, _ = rc.detect_bounds(mask((1, 30)), mask((31, 59)), DUR, rc.Params())
+        self.assertIsNone(start)
+        self.assertIsNone(end)
 
     def test_bleed_suppression(self):
         n = 1000

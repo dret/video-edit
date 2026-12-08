@@ -63,7 +63,9 @@ A small per-episode JSON file, see `episode.example.json`. Relative paths resolv
 
 `--start`, `--end` and `--cut A-B` do the same on the command line.
 
-Banter: when `start` or `end` trims the recording, full renders append the trimmed-off head and tail to the end of the video, head first, in the combined view with its own audio and hard cuts (no dissolves). That keeps the pre-interview and post-interview talk in one file to cut down by hand. The cut list marks those rows `banter`. `--no-banter` (or `"banter": false` in the config) leaves them out. Excerpts never include banter. If the Bensound outro is used, it comes last, after the banter.
+Interview boundaries: unless `start`/`end` are given (config or command line), the tool guesses them. Banter is back-and-forth in short turns, the interview has long turns, so the start is shortly before the host's first turn of at least 15 s and the end shortly after the last such turn of either speaker (`bound_turn_min`, `bound_pad_start`, `bound_pad_end`). The guess is listed at the top of `<name>_cuts.txt`; a recording that starts and ends on the interview gets nothing trimmed. `--no-auto-trim` turns the guessing off.
+
+Banter: when `start` or `end` trims the recording, whether given or guessed, full renders append the trimmed-off head and tail to the end of the video, head first, in the combined view with its own audio and hard cuts (no dissolves). That keeps the pre-interview and post-interview talk in one file to cut down by hand. The cut list marks those rows `banter`. `--no-banter` (or `"banter": false` in the config) leaves them out. Excerpts never include banter. If the Bensound outro is used, it comes last, after the banter.
 
 All times, including excerpt times and the `source` column of the cut list, are on the combined recording's timeline. The `output` column is the edited timeline after trims.
 

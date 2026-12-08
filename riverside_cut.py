@@ -110,6 +110,11 @@ class Params:
     lead: float = 0.2             # cut this long before a speech onset
     min_shot: float = 1.5         # shots shorter than this are absorbed into their neighbour
     first_shot: str = COMBINED
+    # interview boundaries (used only when --start/--end are not given)
+    bound_turn_min: float = 15.0  # a "long turn" (intro, answer, closing) is at least this long; banter is short turns
+    bound_turn_gap: float = 1.5   # pauses shorter than this stay inside one turn when looking for long turns
+    bound_pad_start: float = 1.0  # start the interview this long before the host's first long turn
+    bound_pad_end: float = 2.0    # end it this long after the last long turn
 
 
 PARAM_HELP = {
@@ -125,6 +130,10 @@ PARAM_HELP = {
     "lead": "s; cut this long before a speech onset",
     "min_shot": "s; shots shorter than this are merged into the previous shot",
     "first_shot": "shot at t=0: combined or guest",
+    "bound_turn_min": "s; length of a long turn when auto-detecting where the interview starts and ends",
+    "bound_turn_gap": "s; pauses shorter than this stay inside a turn in the boundary search",
+    "bound_pad_start": "s; the auto-detected start lies this long before the host's first long turn",
+    "bound_pad_end": "s; the auto-detected end lies this long after the last long turn",
 }
 
 
@@ -329,6 +338,42 @@ def plan_shots(host_mask, guest_mask, duration, p: Params):
     return merge_same(enforce_min_shot(shots, p.min_shot))
 
 
+def detect_bounds(mh, mg, duration, p: Params):
+    """Guess where the interview proper starts and ends.
+
+    Banter is back-and-forth in short turns; the interview has long turns (the host's intro, the answers,
+    the closing). Start: shortly before the host's first long turn. End: shortly after the last long turn of
+    either speaker. Anything outside is kept as banter, so a wrong guess costs a manual re-trim, not content.
+    Returns (start, end, notes); a bound is None when there is nothing to trim or the guess is implausible.
+    """
+    mf = lambda s: max(1, int(round(s / HOP)))
+    long_turns = lambda m: [(a * HOP, b * HOP) for a, b in runs(clean(m, mf(p.bound_turn_gap), mf(p.min_speech)))
+                            if (b - a) * HOP >= p.bound_turn_min]
+    ht, gt = long_turns(mh), long_turns(mg)
+    notes = []
+    start = end = None
+    if ht:
+        start = max(0.0, ht[0][0] - p.bound_pad_start)
+        notes.append(f"start {fmt_t(start)}: host's first long turn begins at {fmt_t(ht[0][0])}")
+    allt = sorted(ht + gt)
+    if allt:
+        end = min(duration, allt[-1][1] + p.bound_pad_end)
+        notes.append(f"end {fmt_t(end)}: last long turn ends at {fmt_t(allt[-1][1])}")
+    if start is not None and start < 3.0:
+        start = None
+        notes[0] += " (under 3 s from the start: nothing to trim)"
+    if end is not None and duration - end < 3.0:
+        end = None
+        notes[-1] += " (under 3 s from the end: nothing to trim)"
+    if start is not None and start > 0.25 * duration:
+        notes.append(f"ignored start: {fmt_t(start)} is more than a quarter into the recording")
+        start = None
+    if end is not None and end < 0.75 * duration:
+        notes.append(f"ignored end: {fmt_t(end)} is less than three quarters into the recording")
+        end = None
+    return start, end, notes
+
+
 def merge_same(shots):
     out = []
     for s in shots:
@@ -453,12 +498,13 @@ def cut_rows(segs, fps):
     return rows
 
 
-def write_cuts(rows, outdir: Path, title, prefix=""):
+def write_cuts(rows, outdir: Path, title, prefix="", notes=()):
     with open(outdir / f"{prefix}cuts.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         w.writeheader()
         w.writerows(rows)
-    lines = [f"# {title}", f"# {len(rows)} shots; source = combined-recording timeline, output = edited timeline", "",
+    lines = [f"# {title}", f"# {len(rows)} shots; source = combined-recording timeline, output = edited timeline",
+             *[f"# {n}" for n in notes], "",
              f"{'#':>4}  {'source':<12}  {'output':<12}  {'shot':<9} {'dur':>7}  kind     note"]
     for r in rows:
         lines.append(f"{r['n']:>4}  {r['source_tc']:<12}  {r['output_tc']:<12}  {r['shot']:<9} "
@@ -488,6 +534,8 @@ def add_common(ap):
                     help="remove this range, e.g. 10:05-10:40 (repeatable)")
     ap.add_argument("--no-banter", action="store_true",
                     help="do not append the raw material before --start and after --end to the end of full renders")
+    ap.add_argument("--no-auto-trim", action="store_true",
+                    help="do not guess where the interview starts and ends; trim only with --start/--end")
     ap.add_argument("--max-offset", type=float, default=3.0, help="largest sync offset to search for, seconds")
     ap.add_argument("--psr-min", type=float, default=7.0, help="minimum correlation confidence for a sync probe")
     ap.add_argument("--no-cache", action="store_true")
@@ -543,6 +591,7 @@ def make_ctx(a) -> Ctx:
             raise SystemExit(f"override shot must be 'combined' or 'guest', got {lab!r}")
     c.cfg, c.args, c.base = cfg, a, base
     c.banter = not a.no_banter and cfg.get("banter", True)
+    c.auto_trim = not a.no_auto_trim and cfg.get("auto_trim", True)
     return c
 
 
@@ -626,6 +675,14 @@ def make_plan(c: Ctx):
     mh, hs = vad(dh, c.params)
     mg, gs = vad(dg, c.params)
     mh, mg = suppress_bleed(mh, mg, smooth(dh), smooth(dg), c.params.bleed_db)
+    c.auto_notes = []
+    if c.auto_trim and (c.start is None or c.end is None):
+        a_start, a_end, c.auto_notes = detect_bounds(mh, mg, c.duration, c.params)
+        if c.start is None:
+            c.start = a_start
+        if c.end is None:
+            c.end = a_end
+        c.auto_notes = [("auto: " + x) for x in c.auto_notes]
     shots = plan_shots(mh, mg, c.duration, c.params)
     shots = apply_overrides(shots, c.overrides)
     c.vad_stats = dict(host=hs, guest=gs, host_speech_frac=float(mh.mean()), guest_speech_frac=float(mg.mean()))
@@ -636,7 +693,10 @@ def make_plan(c: Ctx):
         c.segs = assign_out(c.segs + banter_segments(c))
     c.rows = cut_rows(c.segs, c.fps)
     c.results = Path(c.combined).absolute().parent      # results go next to the source files
-    write_cuts(c.rows, c.results, f"{c.name}: camera cuts", prefix=f"{c.name}_")
+    note = []
+    if c.start is not None or c.end is not None:
+        note.append(f"interview: {fmt_t(c.start or 0)} - {fmt_t(c.end or c.duration)}")
+    write_cuts(c.rows, c.results, f"{c.name}: camera cuts", prefix=f"{c.name}_", notes=note + c.auto_notes)
 
 
 def plan_summary(c: Ctx) -> str:
@@ -651,6 +711,7 @@ def plan_summary(c: Ctx) -> str:
             f"(floor {v['guest']['floor_db']:.0f} dB, threshold {v['guest']['on_db']:.0f} dB)\n"
             f"{len(main)} shots, {ng} on the guest ({tg:.0f}s of {tot:.0f}s), average shot {tot / len(main):.1f}s"
             + (f"; plus {extra:.0f}s of raw banter appended at the end" if extra else "") + "\n"
+            + "".join(f"{n}\n" for n in c.auto_notes) +
             f"wrote {c.results / (c.name + '_cuts.txt')} and {c.results / (c.name + '_cuts.csv')}")
 
 
