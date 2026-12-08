@@ -1,0 +1,24 @@
+{
+  "name": "alex-bouchard",
+  "inputs": {
+    "host": "erik.mp4",
+    "guest": "alex.mp4",
+    "combined": "combined.mp4"
+  },
+  "start": "00:12",
+  "end": "41:30",
+  "cuts": [
+    ["10:05", "10:40"],
+    ["25:12.5", "25:31"]
+  ],
+  "overrides": [
+    {"from": "18:02", "to": "18:09", "shot": "combined"}
+  ],
+  "params": {
+    "guest_min_turn": 1.5,
+    "host_min_turn": 1.2,
+    "min_shot": 1.5,
+    "lead": 0.2
+  },
+  "outro_file": "outro.mp4"
+}
